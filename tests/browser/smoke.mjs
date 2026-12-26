@@ -135,6 +135,16 @@ try {
 
     await page.click('button[data-view="vector"]');
     assert.equal(await page.isDisabled('#compare'), true);
+    const row = page.locator('#clusterBars button:enabled').first();
+    await row.click();
+    assert.equal(await page.locator('#clusterBars [aria-pressed=true]').count(), 1);
+    assert.match(await page.textContent('#clusterDetail'), /shapes/);
+    await page.selectOption('#clusterOrder', 'vertices');
+    const [csv] = await Promise.all([page.waitForEvent('download'), page.click('#clusterDownload')]);
+    assert.match(await fs.readFile(await csv.path(), 'utf8'), /cluster,source_color,pixels/);
+    await page.click('#clusterClear');
+    assert.equal(await page.locator('#svgPreview .outside-cluster').count(), 0);
+    console.log('PASS: cluster selection, ranking, CSV and preview reset');
     const objectCount = Number(await page.textContent('#objectCountValue'));
     const smoothShape = page.locator('#svgPreview path[data-object-id][d*="Q"]').first();
     const smoothId = await smoothShape.getAttribute('data-object-id');

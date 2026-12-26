@@ -1,3 +1,4 @@
+import { clusterRows, clusterCsv } from './clusters.js';
 import { serializeObjectsToSvg, objectsForBackground, pathForRings } from './serializer.js';
 import { svgToPngBlob } from './png-export.js';
 
@@ -46,6 +47,64 @@ let currentVectorSize = { width: 0, height: 0 };
 let originalSize = { width: 0, height: 0 };
 let busy = false;
 
+let sourcePalette = [];
+let spotlight = null;
+const clusterPanel = $('#clusterPanel');
+const bars = $('#clusterBars');
+const rank = $('#clusterOrder');
+const rowsNow = () => clusterRows(sourcePalette, visibleObjects(), rank.value);
+
+function renderClusters() {
+  clusterPanel.hidden = !sourcePalette.length;
+  if (clusterPanel.hidden) return;
+  const rows = rowsNow();
+  const active = rows.find(row => row.cluster === spotlight && row.shapes);
+  if (!active) spotlight = null;
+  const max = Math.max(1, ...rows.map(p => p[rank.value]));
+  const focus = bars.contains(document.activeElement) ? document.activeElement.dataset.group : null;
+  bars.replaceChildren(...rows.map(p => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.group = p.cluster;
+    button.disabled = !p.shapes;
+    button.setAttribute('aria-pressed', String(spotlight === p.cluster));
+    const label = rank.value === 'count' ? p.share.toFixed(1) + '%' : p[rank.value].toLocaleString();
+    button.style.setProperty('--color', p.color);
+    button.style.setProperty('--share', 100 * p[rank.value] / max + '%');
+    const sample = document.createElement('i');
+    const track = document.createElement('span');
+    const value = document.createElement('strong');
+    value.textContent = label;
+    button.append(sample, p.color, track, value);
+    button.title = 'Cluster ' + (p.cluster + 1) + ' · ' + p.shapes + ' visible shapes';
+    return button;
+  }));
+  if (focus != null) bars.querySelector('[data-group="' + focus + '"]')?.focus({ preventScroll: true });
+  $('#clusterClear').disabled = !active;
+  $('#clusterDetail').textContent = active
+    ? 'Group ' + (active.cluster + 1) + ' · ' + active.count.toLocaleString() + ' px · ' +
+      active.shapes + ' shapes · ' + active.vertices.toLocaleString() + ' vertices'
+    : rows.length + ' colors · select a row to inspect';
+  svgPreview.querySelectorAll('[data-object-id]').forEach(node => {
+    node.classList.toggle('outside-cluster', !!active && Number(node.dataset.cluster) !== spotlight);
+  });
+}
+
+bars.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const group = Number(button.dataset.group);
+  spotlight = spotlight === group ? null : group;
+  const object = visibleObjects().find(o => o.type !== 'text' && o.cluster === group);
+  if (object) selectObject(object.id);
+  setPreviewMode('vector');
+});
+rank.addEventListener('change', renderClusters);
+$('#clusterClear').addEventListener('click', () => { spotlight = null; renderClusters(); });
+$('#clusterDownload').addEventListener('click', () => {
+  downloadBlob(new Blob([clusterCsv(rowsNow())], { type: 'text/csv;charset=utf-8' }), '-clusters.csv');
+});
+
 function outputOptions() { return { backgroundMode: backgroundMode.value, backgroundColor: backgroundColor.value }; }
 function visibleObjects() { return objectsForBackground(currentObjects, backgroundMode.value); }
 
@@ -91,6 +150,7 @@ function setBusy(value) {
   objectSelect.disabled = value || !visibleObjects().length;
   editorFields.inert = value;
   paletteEl.inert = value;
+  clusterPanel.inert = value;
   svgPreview.inert = value;
   previewModes.forEach(button => { button.disabled = value || !currentSVG; });
   $('#compare').disabled = value || !currentSVG || compareStage.dataset.view !== 'compare';
@@ -147,6 +207,9 @@ function setProgress(value, text) {
 function deepCopy(value) { return JSON.parse(JSON.stringify(value)); }
 
 function resetOutput() {
+  sourcePalette = [];
+  spotlight = null;
+  renderClusters();
   currentSVG = '';
   currentVectorSize = { width: 0, height: 0 };
   currentObjects = [];
@@ -324,9 +387,11 @@ function renderPreview() {
   decoratePreview();
   renderObjectOptions();
   renderEditor();
+  renderClusters();
 }
 
 function selectObject(id) {
+  if (currentObjects.find(o => o.id === id)?.cluster !== spotlight) spotlight = null;
   selectedObjectId = id;
   if (id) objectSelect.value = id;
   renderPreview();
@@ -378,6 +443,8 @@ function startVertexDrag(event) {
 }
 
 function renderResult(result, { textObjects = [], ocrWarning = '', useOcr = false } = {}) {
+  sourcePalette = result.palette;
+  spotlight = null;
   currentVectorSize = { width: result.width, height: result.height };
   currentPrecision = result.precision;
   currentObjects = deepCopy([...result.objects, ...textObjects]);
@@ -532,6 +599,7 @@ deleteObjectBtn.addEventListener('click', () => {
   renderPreview();
 });
 resetEditsBtn.addEventListener('click', () => {
+  spotlight = null;
   currentObjects = deepCopy(originalObjects);
   selectedObjectId = visibleObjects()[0]?.id || null;
   renderPreview();

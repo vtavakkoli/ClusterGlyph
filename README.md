@@ -339,3 +339,7 @@ Released under the [MIT License](LICENSE).
 
 Copyright © 2026 Vahid Tavakkoli.
 
+
+## Color cluster dashboard
+
+Vectorize an image and rank the palette by pixel share, visible shape count or polygon vertices. Select a row to spotlight that group in the SVG preview. Use **Show all** to clear the spotlight. Download the CSV to compare settings. Source pixel counts refer to the cleaned working raster. Shape and vertex counts follow the current edits and background setting, excluding OCR text. Spotlight never alters the exported image.

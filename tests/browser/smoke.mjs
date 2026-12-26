@@ -162,6 +162,48 @@ try {
     assert.match(afterDrag, /Q/);
     await page.click('#resetEditsBtn');
     console.log('PASS: smoothed contours retain editable vertex handles');
+    const rectangle = page.locator('#svgPreview polygon[data-object-id]').first();
+    const rectangleId = await rectangle.getAttribute('data-object-id');
+    await page.selectOption('#objectSelect', rectangleId);
+    const vertices = page.locator('.vertex-handles circle');
+    const count = await vertices.count();
+    await page.selectOption('#vertexMode', 'insert');
+    await vertices.first().click();
+    assert.equal(await vertices.count(), count + 1);
+    await page.selectOption('#vertexMode', 'delete');
+    await vertices.nth(1).click();
+    assert.equal(await vertices.count(), count);
+    await page.check('#multiSelect');
+    await page.selectOption('#objectSelect', smoothId);
+    assert.equal(await page.locator('.selected-object').count(), 2);
+    await page.click('#mergeObjects');
+    assert.equal(Number(await page.textContent('#objectCountValue')), objectCount - 1);
+    assert.equal(await page.getAttribute('#svgPreview .selected-object', 'fill-rule'), 'nonzero');
+    assert.equal(await page.getAttribute('#svgPreview .selected-object', 'data-object-id'), rectangleId);
+    await page.click('#resetEditsBtn');
+    assert.equal(Number(await page.textContent('#objectCountValue')), objectCount);
+    await page.selectOption('#objectSelect', smoothId);
+    await rectangle.click({ modifiers: ['Shift'] });
+    assert.equal(await page.locator('.selected-object').count(), 2);
+    await page.click('#deleteObjectBtn');
+    assert.equal(Number(await page.textContent('#objectCountValue')), objectCount - 2);
+    await page.click('#resetEditsBtn');
+    const coverage = await page.evaluate(async () => {
+      const { mergeShapes } = await import('/src/editor.js');
+      const { objectMarkup } = await import('/src/serializer.js');
+      const objects = [
+        { type: 'polygon', id: 'a', rings: [[[0,0],[20,0],[20,20],[0,20]], [[2,2],[2,4],[4,4],[4,2]]] },
+        { type: 'circle', id: 'b', cx: 18, cy: 12, r: 8 }
+      ];
+      const [merged] = mergeShapes(objects, new Set(['a','b']));
+      const path = new DOMParser().parseFromString(objectMarkup(merged), 'image/svg+xml').documentElement;
+      const shape = new Path2D(path.getAttribute('d'));
+      const ctx = document.createElement('canvas').getContext('2d');
+      return [[3,3],[7,7],[17,12],[23,12],[30,12]].map(([x,y]) =>
+        ctx.isPointInPath(shape, x, y, path.getAttribute('fill-rule')));
+    });
+    assert.deepEqual(coverage, [false,true,true,true,false]);
+    console.log('PASS: vertex insertion/deletion, multi-selection, compound merge coverage and reset');
     await page.evaluate(() => { const c = document.querySelector('#objectFill'); c.value = '#123456'; c.dispatchEvent(new Event('input', {bubbles: true})); });
     const downloadEvent = page.waitForEvent('download');
     await page.click('#downloadBtn');
@@ -217,6 +259,53 @@ try {
     console.log('OCR request check:', JSON.stringify({ requests: external, text: await page.locator('#svgPreview text').textContent() }));
     assert.equal(await page.locator('#svgPreview text').textContent(), 'Test & <label>');
     assert.equal(external.length, 1);
+    const fontMatch = await page.evaluate(async () => {
+      const { fingerprintStyle, inkFingerprint } = await import('/src/fonts.js');
+      const c = document.createElement('canvas');
+      c.width = 500; c.height = 100;
+      const ctx = c.getContext('2d');
+      const text = 'WiDE 1984';
+      const families = ['DejaVu Serif', 'Liberation Serif', 'DejaVu Sans', 'Liberation Sans'];
+      const family = families.find(name => {
+        ctx.font = '64px "' + name + '", monospace';
+        const w = ctx.measureText(text).width;
+        ctx.font = '64px "' + name + '", serif';
+        return w === ctx.measureText(text).width;
+      });
+      ctx.font = 'bold 64px "' + family + '"';
+      ctx.fillText(text, 20, 75);
+      const m = ctx.measureText(text);
+      const bbox = { x0: 20 - m.actualBoundingBoxLeft, x1: 20 + m.actualBoundingBoxRight,
+        y0: 75 - m.actualBoundingBoxAscent, y1: 75 + m.actualBoundingBoxDescent };
+      const ink = inkFingerprint(ctx.getImageData(0, 0, c.width, c.height), bbox,
+        { transparent: true, background: [255,255,255], foreground: [0,0,0] });
+      const match = fingerprintStyle(text, bbox, families.reverse(), ink);
+      return { family, match };
+    });
+    assert.ok(fontMatch.family);
+    assert.equal(fontMatch.match.family, fontMatch.family);
+    assert.equal(fontMatch.match.weight, 700);
+    await page.fill('#ocrAngle', '90');
+    await page.fill('#fontCatalog', fontMatch.family);
+    await page.evaluate(() => {
+      globalThis.Tesseract.recognize = async source => {
+        if (source.width !== 600 || source.height !== 1200) throw Error('Wrong OCR orientation');
+        return { data: { words: ['Alpha', 'Beta'].map((text, i) => ({
+          text, confidence: 99, bbox: { x0: 20 + 70 * i, y0: 30, x1: 80 + 70 * i, y1: 50 }
+        })) } };
+      };
+    });
+    await page.click('#runBtn');
+    await done();
+    assert.equal(await page.locator('#svgPreview text tspan').count(), 2);
+    assert.equal(await page.getAttribute('#svgPreview tspan', 'font-family'), fontMatch.family);
+    assert.match(await page.getAttribute('#svgPreview text', 'transform'), /rotate\(90 /);
+    await page.selectOption('#objectSelect', 'text-001');
+    await page.fill('#objectAngle', '42');
+    await page.locator('#objectAngle').press('Tab');
+    assert.match(await page.getAttribute('#svgPreview text', 'transform'), /rotate\(42 /);
+    await page.fill('#ocrAngle', '0');
+    console.log('PASS: local glyph fingerprints, rotated recognition canvas, grouped spans and angle editing');
     await page.uncheck('#detectText');
     await page.click('#runBtn');
     await done();
@@ -294,6 +383,19 @@ try {
     await cdp.send('Emulation.setAutoDarkModeOverride', { enabled: false });
     await cdp.detach();
     console.log('PASS: artwork colors and PNG pixels survive light, dark, and automatic dark mode');
+    await page.setInputFiles('#file', await makeImage(480, 240));
+    await ready();
+    await page.click('.advanced summary');
+    await page.check('#fitBezier');
+    await page.check('#estimateEdges');
+    await page.uncheck('#detectGeometry');
+    await page.locator('#mergeThreshold').press('ArrowRight');
+    await page.click('#runBtn');
+    await done();
+    assert.ok(await page.locator('#svgPreview path[d*="C"]').count());
+    assert.match(await page.textContent('#mergeThresholdValue'), /ΔE 1/);
+    await pngExport();
+    console.log('PASS: advanced tracing and cubic path PNG export');
     assert.deepEqual(errors, []);
     console.log('PASS: no unhandled browser errors');
   } catch (error) {

@@ -219,6 +219,23 @@
 
         <div id="palette" class="palette" aria-label="Detected color palette"></div>
 
+        <section id="clusterPanel" hidden aria-labelledby="clusterHeading">
+          <div class="cluster-tools">
+            <h3 id="clusterHeading">Color clusters</h3>
+            <select id="clusterOrder" aria-label="Rank clusters by">
+              <option value="count">Pixel share</option>
+              <option value="shapes">Shapes</option>
+              <option value="vertices">Polygon vertices</option>
+            </select>
+            <button type="button" class="secondary" id="clusterDownload">CSV</button>
+          </div>
+          <div id="clusterBars" aria-label="Select a cluster to spotlight its shapes"></div>
+          <div class="cluster-tools">
+            <output id="clusterDetail" aria-live="polite"></output>
+            <button type="button" class="secondary" id="clusterClear">Show all</button>
+          </div>
+          <p>Shares use the cleaned raster. Shape counts follow edits. Spotlight affects only the preview.</p>
+        </section>
         <div class="export-options">
           <label for="pngScale">PNG size
             <select id="pngScale" disabled>

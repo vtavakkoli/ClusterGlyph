@@ -462,14 +462,21 @@ export function detectRoundShape(points, tolerance = 0.08) {
   let angle = Math.atan2(2 * xy, xx - yy) / 2;
   if (Math.abs(angle) > Math.PI / 2 - 1e-6) { [rx, ry] = [ry, rx]; angle = 0; }
   const cos = Math.cos(angle), sin = Math.sin(angle);
-  let err = 0, maxError = 0;
+  let err = 0, maxError = 0, extentX = 0, extentY = 0;
   for (const [x, y] of points) {
-    const nr = Math.hypot(((x - cx) * cos + (y - cy) * sin) / rx, ((y - cy) * cos - (x - cx) * sin) / ry);
+    const u = (x - cx) * cos + (y - cy) * sin;
+    const v = (y - cy) * cos - (x - cx) * sin;
+    extentX = Math.max(extentX, Math.abs(u));
+    extentY = Math.max(extentY, Math.abs(v));
+    const nr = Math.hypot(u / rx, v / ry);
     err += Math.abs(nr - 1);
     maxError = Math.max(maxError, Math.abs(nr - 1));
   }
   err /= points.length;
-  const areaRatio = Math.abs(polygonArea(points)) / (Math.PI * rx * ry);
+  // A rectangle can have similar moments but fills its principal-axis box.
+  const area = Math.abs(area2) / 2;
+  if (area > 0.93 * 4 * extentX * extentY) return null;
+  const areaRatio = area / (Math.PI * rx * ry);
   if (err > tolerance || maxError > tolerance * 3 || Math.abs(areaRatio - 1) > 0.12) return null;
   const aspectDelta = Math.abs(rx - ry) / Math.max(rx, ry);
   return aspectDelta <= tolerance * 1.15
@@ -529,7 +536,7 @@ export function vectorizeImage(imageData, options = {}, progress = () => {}) {
       sourceBounds: [component.minX, component.minY, component.maxX, component.maxY]
     };
 
-    const loops = rawLoops.map(loop => loop.map(point => {
+    const loops = !edges && sx === 1 && sy === 1 ? rawLoops : rawLoops.map(loop => loop.map(point => {
       const [x, y] = edges ? edges.vertex(point) : point;
       return [x * sx, y * sy];
     }));

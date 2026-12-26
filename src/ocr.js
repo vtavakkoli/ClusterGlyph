@@ -106,7 +106,10 @@ export function estimateWordColors(imageData, bbox) {
     .map(px => ({ px, d: colorDistanceSq(px, background) }))
     .sort((a, b) => b.d - a.d);
   const take = Math.max(1, Math.round(ranked.length * 0.28));
-  const foreground = dominantColor(transparent ? pixels : ranked.slice(0, take).map(v => v.px));
+  // On fine lettering the background may occupy over 90% of a word box.
+  const ink = ranked.slice(0, take).filter(v => v.d >= 900);
+  const foreground = transparent ? dominantColor(pixels)
+    : ink.length ? dominantColor(ink.map(v => v.px)) : background;
   const threshold = Math.max(900, colorDistanceSq(background, foreground) * 0.18);
   const foregroundCount = ranked.filter(v => v.d >= threshold).length;
   const inkRatio = ranked.length ? foregroundCount / ranked.length : 0;
@@ -159,7 +162,7 @@ export function createTextObjects(words, imageData, {
       const { letterSpacing, dx } = recoverSpacing(word, style, measureText);
       const x = word.bbox.x0 + (style.left || 0);
       const baseline = word.baseline;
-      const y = Number.isFinite(baseline?.y0) && Number.isFinite(baseline?.x0)
+      const y = Math.abs(tilt) < 80 && Number.isFinite(baseline?.y0) && Number.isFinite(baseline?.x0)
         ? baseline.y0 + (x - baseline.x0) * Math.tan(radians)
         : style.ascent ? word.bbox.y0 + style.ascent : word.bbox.y1 - Math.max(0.5, style.size * 0.06);
       return {

@@ -149,3 +149,21 @@ test('rotated text masking maps to source pixels without changing the source or 
   assert.equal(source.data[4 * 56 + 3], 255);
   assert.equal(masked.data[4 * 51 + 3], 255);
 });
+
+test('high ellipse tolerance keeps solid square and rectangular panels sharp', () => {
+  for (const width of [12, 24]) {
+    const raster = image(width, 12, () => white);
+    const result = vectorizeImage(raster, { shapeTolerance: 0.16 });
+    assert.equal(result.objects[0].type, 'polygon');
+  }
+});
+
+test('sparse text keeps its ink color and differently tilted labels stay separate', () => {
+  const raster = image(64, 24, (x, y) => x === 14 && y >= 5 && y < 15 ? black : white);
+  const words = [{ text: 'I', angle: 0, bbox: { x0: 4, y0: 5, x1: 24, y1: 15 }, confidence: 99 },
+    { text: 'A', angle: 30, bbox: { x0: 27, y0: 5, x1: 42, y1: 15 }, confidence: 99 }];
+  const objects = createTextObjects(words, raster);
+  assert.equal(objects.length, 2);
+  assert.equal(objects[0].fill, '#080808');
+  assert.equal(objects[1].rotation, 30);
+});

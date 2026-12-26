@@ -20,7 +20,7 @@ ClusterGlyph converts PNG, JPG, WebP, and other browser-readable raster images i
 
 Download the result as **SVG or PNG**, including all current edits. PNG supports 1×, 2×, and 4× the original image dimensions. **Transparent** is the default output background; **Original** and **Custom color** are available for both formats.
 
-**Text detection is experimental and off by default.** Enable **Optional text recovery → Enable text detection** before vectorizing to try recovering words as native SVG `<text>` objects. Recognition, fonts, and placement are estimates and should be reviewed before exporting. The language selector is available only while text detection is enabled.
+**Text detection is experimental and off by default.** Enable **Optional text recovery → Enable text detection** before vectorizing to try recovering text lines or individual words as native SVG `<text>` objects. Recognition, fonts, and placement are estimates and should be reviewed before exporting. The language selector is available only while text detection is enabled.
 
 > **Privacy by design:** raster pixels are processed in the browser and are not uploaded to a ClusterGlyph backend. The default geometry workflow makes no OCR downloads. Tesseract.js and language assets are requested from their configured CDN sources only when you run vectorization with experimental text detection enabled.
 
@@ -28,14 +28,14 @@ Download the result as **SVG or PNG**, including all current edits. PNG supports
 
 | Capability | ClusterGlyph approach |
 |---|---|
-| Experimental text recovery | Optional Tesseract.js OCR exports detected words as native SVG `<text>`; disabled by default |
-| Experimental text styling | Estimates text color, common font family, weight, size, and position; review accuracy before export |
-| Color reduction | Exact **1–32** cluster target using deterministic CIE Lab k-means |
+| Experimental text recovery | Optional Tesseract.js OCR exports words or grouped lines as native SVG `<text>` |
+| Experimental text styling | Matches rendered font fingerprints and estimates weight, size, spacing and baseline angle |
+| Color reduction | Deterministic CIE Lab k-means with **1–32** initial clusters and optional hierarchical merging |
 | Object separation | Each **spatially connected component** becomes an independent SVG object |
 | Editable output | Stable IDs such as `object-001` and `text-001` |
 | Geometry cleanup | Collinear cleanup + Ramer–Douglas–Peucker simplification |
-| Primitive recovery | Round regions can become native `<circle>` or `<ellipse>` |
-| In-browser editing | Original, Compare, and full SVG views; select, recolor, delete, and drag polygon vertices before export |
+| Primitive recovery | Round regions can become native circles or rotated ellipses |
+| In-browser editing | Multi-select, recolor, merge shapes, rotate text and ellipses, or add, move and delete vertices |
 | PNG export | Rasterizes the edited SVG at 1×, 2×, or 4× original size with the selected background |
 | Background | Transparent by default; retain the original or choose a custom color without re-vectorizing |
 | Edge cleanup | Small-region color merging, protected thin contours, optional curve smoothing, and tiny shared-edge overlaps |
@@ -88,7 +88,7 @@ Photographs can also be vectorized, but high cluster counts and fine tracing set
 
 | Setting | Purpose |
 |---|---|
-| **Color clusters** | Exact target number, from 1 to 32, of perceptual Lab-space color groups |
+| **Color clusters** | Initial target of 1–32 Lab color groups. Cleanup may reduce the final count |
 | **Processing resolution** | Long edge used for tracing and optional OCR; default 1600px, maximum 2400px; smaller images are not enlarged |
 | **Polygon simplification** | RDP epsilon; higher values reduce more vertices |
 | **Minimum region** | Merges small connected regions into neighboring colors instead of deleting pixels; 1 retains every region |
@@ -96,25 +96,37 @@ Photographs can also be vectorized, but high cluster counts and fine tracing set
 | **Clean color speckles** | Removes isolated, low-contrast color labels while retaining contrasting thin lines |
 | **Preserve black & white** | On by default; normalizes almost-neutral colors close to black or white to pure endpoints. Turn off to retain subtle gray shading |
 | **Close tiny gaps between colors** | Adds small same-color overlaps to reduce antialiasing seams between neighboring regions |
+| **Fit cubic Bézier curves** | Under Advanced tracing, fit cubic segments to simplified contours in place of quadratic smoothing |
+| **Estimate anti-aliased edges** | Estimate subpixel coverage from color and alpha blends before clustering. Leave off for pixel art or intentional one-pixel lines |
+| **Hierarchical color merging** | Increase the threshold to combine increasingly distant palette colors. Zero keeps the initial palette |
+| **Removal tolerance** | Set the allowed Lab distance from the dominant border fill. Vectorize again to apply a changed threshold |
 | **Output background** | Transparent, Original, or Custom color; applies immediately to both exports |
 | **PNG size** | 1×, 2×, or 4× original dimensions, independent of processing resolution |
 | **Round-shape tolerance** | Controls circle/ellipse fitting strictness |
-| **Detect circles & ellipses** | Enables native SVG primitive recovery |
+| **Detect circles & tilted ellipses** | Enables native SVG primitive recovery |
 | **Enable text detection — Experimental** | Off by default; runs Tesseract.js on demand and restores detected words as SVG `<text>` elements |
 | **Text language** | English, German, or English + German; disabled until text detection is enabled |
+| **Group words into lines** | Keep related words in a single text object. Disable for independent word editing |
+| **Text angle** | Enter the clockwise source angle from −180° to 180° for OCR, including vertical labels at ±90° |
+| **Installed font catalog** | Supply a comma-separated list of up to 24 local font families or leave empty for the built-in catalog |
 | **Precision** | Decimal precision used in exported coordinates |
 
 ## Preview and editing
 
 Use **Original** to inspect the input, **Compare** to move the raster/SVG divider, or **SVG · edit** to see and edit the entire vector image. Both layers fit the same preview area, including when the source raster is small or downscaled.
 
-Select objects in the preview or object selector. Click a palette swatch to select the first remaining object in that color cluster. Recolor, delete, or drag polygon vertices; **Reset edits** restores the conversion result. Object and text totals and SVG size update after edits.
+Click a shape or use the object selector. A palette swatch selects the first visible object in its cluster.
+
+- **Select several objects** with Shift-click, or enable **Add to selection** and tap shapes or pick them in the selector. Recolor and delete apply to the whole selection.
+- **Merge shapes** combines foreground shapes or background shapes into one editable compound path with the first selected shape’s ID, paint and stacking position. Round primitives become editable point rings. Nonzero winding keeps overlapping fills and interior holes. Internal edges remain editable. Text and mixed foreground/background selections cannot be merged.
+- **Vertices** works on one polygon or compound path at a time. Choose **Insert midpoint** and tap a blue marker, then **Move** to drag that point. **Delete** removes a selected vertex, keeping at least three points per ring. Curves refit after edits.
+- **Rotation** changes the angle of a selected ellipse or text line in degrees. **Reset edits** restores the conversion result.
 
 **Download PNG** renders the current export SVG, so selection outlines, vertex handles, the checkerboard, and the original raster comparison are not included. PNG starts with transparency and uses the chosen output background. Exports above 32 megapixels or 16,384px on either edge are rejected with a request to use a smaller scale.
 
 Artwork in the preview and exported SVG opts out of automatic dark-mode and forced-color rewriting. PNG rendering uses an sRGB offscreen canvas when supported, with a DOM canvas fallback. Each PNG export checks white, black, blue, and red swatches through the same renderer. If a browser still changes these pixels, export stops with instructions to disable forced dark mode for web pages; SVG remains available. Some Samsung Internet settings can override a website's color-scheme declaration.
 
-Background removal detects the dominant edge color and removes only matching regions connected to the image border. It works for colored backgrounds as well as white. Enclosed white icons, lettering, and panels remain intact. This is a border-based estimate rather than semantic object segmentation; use **Original** for images whose foreground touches most of the border. Background changes do not require another conversion.
+Background removal requires a dominant color covering at least 20% of the full border and removes only matching regions connected to the image border. It works for colored backgrounds as well as white. Enclosed white icons, lettering, and panels remain intact. This is a border-based estimate rather than semantic object segmentation; use **Original** for images whose foreground touches most of the border. Switching output modes does not require another conversion.
 
 For diagrams and small lettering, use a resolution near the source size rather than 600px. Keep **Smooth traced edges** and **Close tiny gaps between colors** enabled for cleaner lines. Turn them off for pixel-art boundaries. Color clustering produces a reduced palette, so gradients remain an approximation.
 
@@ -129,13 +141,18 @@ When explicitly enabled, ClusterGlyph performs OCR before graphic tracing. Confi
 - foreground color
 - approximate font size
 - approximate font weight
-- closest match from a small set of common browser fonts
+- closest match from the built-in family list or a custom catalog of installed fonts
+- baseline rotation, word grouping and letter spacing
 
 Detected text pixels are selectively suppressed from the graphic tracing raster so letters are less likely to appear twice as both polygons and native text.
 
-### Font matching limitation
+### Fonts, spacing and rotation
 
-A raster image does not reliably contain enough information to recover an exact original font file. ClusterGlyph therefore compares measured word width against common browser fonts such as Arial, Helvetica, Verdana, Tahoma, Georgia, Times New Roman, and Courier New. The selected family is a **best visual estimate**, not a guaranteed font identity. SVG output remains editable so the font can be replaced later in an editor.
+For example, enter `Georgia, Verdana, DejaVu Sans` to narrow the search. ClusterGlyph renders regular and bold candidates locally and compares normalized 64 × 24 ink coverage and aspect ratio with the raster word. Width-based fitting is a fallback when a usable fingerprint is unavailable. The built-in catalog contains names only. A match is an estimate, and a viewer without the referenced font may substitute another face.
+
+OCR lines become SVG text with individually positioned and styled `<tspan>` words. If line IDs are unavailable, proximity and baseline alignment determine grouping. Word width yields tracking (`letter-spacing`). Matching symbol boxes provide additional pair adjustments (`dx`). Without symbol boxes only tracking is estimated.
+
+OCR baseline metadata supplies small angle corrections. For a strongly tilted image, enter **Text angle** before vectorizing. Recognition uses a deskewed copy and maps text and masks back to the original. This setting handles one dominant orientation per run. Mixed orientations and low contrast may still require manual review.
 
 ## Architecture
 
@@ -190,6 +207,12 @@ Boundary edge graph → closed contours
 │   └── logo.svg
 ├── src/
 │   ├── app.js
+│   ├── clusters.js
+│   ├── curves.js
+│   ├── edges.js
+│   ├── editor.js
+│   ├── fonts.js
+│   ├── layout.js
 │   ├── ocr.js
 │   ├── ocr-loader.js
 │   ├── png-export.js
@@ -199,6 +222,7 @@ Boundary edge graph → closed contours
 ├── tests/
 │   ├── browser/
 │   │   └── smoke.mjs
+│   ├── reconstruction.test.js
 │   ├── text-ocr.test.js
 │   ├── ocr-loader.test.js
 │   ├── png-export.test.js
@@ -227,9 +251,13 @@ Before color clustering, likely glyph pixels inside detected OCR boxes are repla
 
 ### 3. Perceptual color clustering
 
+Optional edge estimation looks for a mixed pixel between two locally stable fills. It projects the blend onto the color segment or uses alpha coverage on transparency, assigns the nearest endpoint and offsets the shared contour boundary. Fine intermediate stripes can resemble antialiasing.
+
 Sampled sRGB pixels are converted to CIE Lab. ClusterGlyph uses deterministic frequency-weighted farthest-point initialization followed by k-means iterations. RGB bins group small compression variations for seed selection, and each seed's distance is weighted by its bin's sample count. This gives real colored regions priority over rare edge artifacts, retaining distinct red and orange regions in limited-palette infographics. Centroids are learned from the original capped sample for responsiveness, then all non-transparent pixels are classified.
 
 Palette fills use the original sRGB channel means. With **Preserve black & white** enabled, an almost-neutral mean (channel spread at most 8) becomes pure black when every channel is at most 16, or pure white when every channel is at least 247. Mid-gray, colored fills, tinted light backgrounds, and source alpha remain unchanged. This does not repair an input whose black and white pixels were already converted to gray; use the original raster in that case.
+
+Optional hierarchical merging repeatedly joins the nearest surviving palette pair within the threshold. It recomputes pixel-weighted Lab centroids, RGB fills and opacity, with an additional distance penalty for opacity differences. The dashboard retains surviving cluster IDs.
 
 ### 4. Connected-object extraction
 
@@ -245,11 +273,13 @@ Raw raster contours may contain thousands of adjacent points. ClusterGlyph first
 
 Simplification adapts to narrow contours and checks signed area, retrying with a smaller tolerance if a line or hole would collapse. Optional quadratic rounding smooths short raster steps and shallow curves; long, sharp corners remain intact. Small same-color strokes provide overlap at shared edges to reduce antialiasing cracks. Both cleanup features can be disabled.
 
+Cubic mode splits rings at sharp turns and fits tangent handles by chord-length least squares. Segments that exceed the fitting tolerance are subdivided. Straight edges and corners can remain line segments.
+
 Sharp simple regions are serialized as editable SVG `<polygon>` elements. Smoothed regions and regions with holes use `<path fill-rule="evenodd">`. Their editable control-point rings remain in the object model.
 
 ### 6. Circle and ellipse recovery
 
-Contours are tested against axis-aligned ellipse geometry derived from their bounding boxes. When normalized radial error is below the selected tolerance, a contour is emitted as a native `<circle>` or `<ellipse>` instead of a point-heavy polygon.
+Polygon area moments yield a center, principal axes and radii at output scale. The fitter checks radial errors and area before accepting a shape. Rotated ellipses use a center-based SVG transform. When normalized radial error is below the selected tolerance, a contour is emitted as a native `<circle>` or `<ellipse>` instead of a point-heavy polygon.
 
 ### 7. Semantic SVG serialization
 
@@ -313,18 +343,6 @@ For repository settings, configure **Settings → Pages → Build and deployment
 
 ## Roadmap
 
-Good next improvements include:
-
-- font fingerprinting against user-provided or bundled font catalogs
-- OCR line grouping and kerning/letter-spacing recovery
-- rotated text support
-- Bézier curve fitting
-- rotated ellipse detection
-- multi-select and object merging
-- insert/delete vertex tools
-- hierarchical color merging
-- better anti-aliased edge estimation
-- optional background removal
 - WebAssembly acceleration for large rasters
 
 ## Contributing

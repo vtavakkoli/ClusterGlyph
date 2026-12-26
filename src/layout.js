@@ -6,7 +6,7 @@ export function groupWords(words) {
     const h = b.y1 - b.y0;
     let line = byId.get(word.lineId);
     if (word.lineId == null) line = lines.find(({ anchor, left, right }) => {
-      if (anchor.lineId != null) return false;
+      if (anchor.lineId != null || Math.abs((anchor.angle || 0) - (word.angle || 0)) > 5) return false;
       const a = anchor.bbox, ah = a.y1 - a.y0;
       return Math.abs(a.y1 - b.y1) <= 0.38 * Math.max(h, ah) &&
         Math.min(h, ah) >= Math.max(h, ah) / 2 && Math.max(b.x0 - right, left - b.x1) <= 4 * Math.max(h, ah);

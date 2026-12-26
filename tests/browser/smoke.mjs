@@ -182,7 +182,28 @@ try {
     assert.equal(await page.getAttribute('#svgPreview .selected-object', 'data-object-id'), rectangleId);
     await page.click('#resetEditsBtn');
     assert.equal(Number(await page.textContent('#objectCountValue')), objectCount);
-    console.log('PASS: vertex insertion/deletion, multi-selection, compound merge and reset');
+    await page.selectOption('#objectSelect', smoothId);
+    await rectangle.click({ modifiers: ['Shift'] });
+    assert.equal(await page.locator('.selected-object').count(), 2);
+    await page.click('#deleteObjectBtn');
+    assert.equal(Number(await page.textContent('#objectCountValue')), objectCount - 2);
+    await page.click('#resetEditsBtn');
+    const coverage = await page.evaluate(async () => {
+      const { mergeShapes } = await import('/src/editor.js');
+      const { objectMarkup } = await import('/src/serializer.js');
+      const objects = [
+        { type: 'polygon', id: 'a', rings: [[[0,0],[20,0],[20,20],[0,20]], [[2,2],[2,4],[4,4],[4,2]]] },
+        { type: 'circle', id: 'b', cx: 18, cy: 12, r: 8 }
+      ];
+      const [merged] = mergeShapes(objects, new Set(['a','b']));
+      const path = new DOMParser().parseFromString(objectMarkup(merged), 'image/svg+xml').documentElement;
+      const shape = new Path2D(path.getAttribute('d'));
+      const ctx = document.createElement('canvas').getContext('2d');
+      return [[3,3],[7,7],[17,12],[23,12],[30,12]].map(([x,y]) =>
+        ctx.isPointInPath(shape, x, y, path.getAttribute('fill-rule')));
+    });
+    assert.deepEqual(coverage, [false,true,true,true,false]);
+    console.log('PASS: vertex insertion/deletion, multi-selection, compound merge coverage and reset');
     await page.evaluate(() => { const c = document.querySelector('#objectFill'); c.value = '#123456'; c.dispatchEvent(new Event('input', {bubbles: true})); });
     const downloadEvent = page.waitForEvent('download');
     await page.click('#downloadBtn');

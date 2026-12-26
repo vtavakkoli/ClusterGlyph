@@ -513,6 +513,8 @@ function renderResult(result, { textObjects = [], ocrWarning = '', useOcr = fals
   const outputBytes = new TextEncoder().encode(currentSVG).length;
   const items = [
     ['Clusters', `${s.clusters}/${s.requestedClusters}`], ['Objects', currentObjects.length, 'objectCountValue'], ['Text', textObjects.length, 'textCountValue'], ['Polygons', s.polygons, 'polygonCountValue'], ['Circles', s.circles, 'circleCountValue'], ['Ellipses', s.ellipses, 'ellipseCountValue'],
+    ...(s.colorMerges ? [['Color merges', s.colorMerges]] : []),
+    ...(s.adjustedPixels ? [['Edge pixels', s.adjustedPixels.toLocaleString()]] : []),
     ['Points', `${s.pointsBefore.toLocaleString()} → ${s.pointsAfter.toLocaleString()}`, 'pointCountValue'],
     ['Reduction', `${Math.max(0, s.reduction * 100).toFixed(1)}%`, 'reductionValue'], ['SVG size', humanBytes(outputBytes), 'svgSizeValue']
   ];

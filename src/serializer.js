@@ -1,3 +1,5 @@
+import { fitBezierRing } from './curves.js';
+
 const clampPrecision = precision => Math.max(0, Math.min(4, Number(precision) || 0));
 
 function fmt(value, precision) {
@@ -19,9 +21,15 @@ function pointsAttribute(points, precision) {
   return points.map(([x, y]) => `${fmt(x, precision)},${fmt(y, precision)}`).join(' ');
 }
 
-export function pathForRings(rings, precision = 2, smoothing = 0) {
+export function pathForRings(rings, precision = 2, smoothing = 0, bezierTolerance = 0) {
   return rings.map(ring => {
     if (!ring.length) return '';
+    if (bezierTolerance > 0 && ring.length >= 3) {
+      const curve = fitBezierRing(ring, bezierTolerance);
+      const xy = point => point.map(v => fmt(v, precision)).join(' ');
+      return 'M' + xy(curve.start) + curve.segments.map(({ controls, end }) =>
+        controls ? 'C' + controls.map(xy).join(' ') + ' ' + xy(end) : 'L' + xy(end)).join('') + 'Z';
+    }
     if (smoothing > 0 && ring.length >= 3) {
       const corners = ring.map(([x, y], i) => {
         const previous = ring[(i + ring.length - 1) % ring.length], next = ring[(i + 1) % ring.length];
@@ -52,23 +60,39 @@ function commonAttributes(object) {
   return `id="${escapeXml(object.id)}" data-object-id="${escapeXml(object.id)}" data-cluster="${cluster}" fill="${fill}"${opacity < 0.995 ? ` opacity="${fmt(opacity, 3)}"` : ''}${seam}`;
 }
 
+function rotate(object, x, y) {
+  return object.rotation ? ` transform="rotate(${fmt(object.rotation, 4)} ${fmt(x, 4)} ${fmt(y, 4)})"` : '';
+}
+
+function textStyle(run, precision) {
+  const family = escapeXml(run.fontFamily || 'Arial');
+  const size = fmt(run.fontSize || 16, precision);
+  const weight = Math.max(100, Math.min(900, Math.round(Number(run.fontWeight || 400) / 100) * 100));
+  const spacing = run.letterSpacing ? ` letter-spacing="${fmt(run.letterSpacing, 3)}"` : '';
+  const dx = run.dx?.length ? ` dx="${run.dx.map(d => fmt(d, 3)).join(' ')}"` : '';
+  return `x="${fmt(run.x, precision)}" y="${fmt(run.y, precision)}" font-family="${family}" font-size="${size}" font-weight="${weight}"${spacing}${dx}`;
+}
+
 export function objectMarkup(object, precision = 2) {
   const common = commonAttributes(object);
   if (object.type === 'circle') {
     return `<circle ${common} cx="${fmt(object.cx, precision)}" cy="${fmt(object.cy, precision)}" r="${fmt(object.r, precision)}"/>`;
   }
   if (object.type === 'ellipse') {
-    return `<ellipse ${common} cx="${fmt(object.cx, precision)}" cy="${fmt(object.cy, precision)}" rx="${fmt(object.rx, precision)}" ry="${fmt(object.ry, precision)}"/>`;
+    return `<ellipse ${common}${rotate(object, object.cx, object.cy)} cx="${fmt(object.cx, precision)}" cy="${fmt(object.cy, precision)}" rx="${fmt(object.rx, precision)}" ry="${fmt(object.ry, precision)}"/>`;
   }
   if (object.type === 'text') {
-    const family = escapeXml(object.fontFamily || 'Arial');
-    const size = fmt(object.fontSize || 16, precision);
-    const weight = Math.max(100, Math.min(900, Math.round(Number(object.fontWeight || 400) / 100) * 100));
-    return `<text ${common} x="${fmt(object.x, precision)}" y="${fmt(object.y, precision)}" font-family="${family}" font-size="${size}" font-weight="${weight}">${escapeXml(object.text)}</text>`;
+    const transform = rotate(object, object.x, object.y);
+    if (object.runs?.length) {
+      const spans = object.runs.map(run =>
+        `<tspan ${textStyle(run, precision)} fill="${escapeXml(run.fill)}">${escapeXml(run.text)}</tspan>`);
+      return `<text ${common}${transform}>${spans.join(' ')}</text>`;
+    }
+    return `<text ${common}${transform} ${textStyle(object, precision)}>${escapeXml(object.text)}</text>`;
   }
   if (object.rings?.length) {
-    const path = pathForRings(object.rings, precision, object.curveSmoothing || 0);
-    if (object.rings.length > 1 || path.includes('Q')) return `<path ${common} d="${path}" fill-rule="evenodd"/>`;
+    const path = pathForRings(object.rings, precision, object.curveSmoothing || 0, object.bezierTolerance);
+    if (object.rings.length > 1 || /[QC]/.test(path)) return `<path ${common} d="${path}" fill-rule="${object.fillRule === 'nonzero' ? 'nonzero' : 'evenodd'}"/>`;
   }
   return `<polygon ${common} points="${pointsAttribute(object.rings?.[0] || object.points || [], precision)}"/>`;
 }

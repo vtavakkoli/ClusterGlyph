@@ -1,15 +1,9 @@
 import { loadTesseract } from './ocr-loader.js';
 
-const DEFAULT_FONTS = [
-  'Arial',
-  'Helvetica',
-  'Verdana',
-  'Tahoma',
-  'Trebuchet MS',
-  'Georgia',
-  'Times New Roman',
-  'Courier New'
-];
+import { DEFAULT_FONTS, defaultMeasure, fingerprintStyle, inkFingerprint, recoverSpacing } from './fonts.js';
+import { groupWords, recognitionFrame } from './layout.js';
+export { fontCatalog } from './fonts.js';
+export { recognitionFrame };
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -23,14 +17,11 @@ function boxOf(word) {
 }
 
 function flattenWords(data) {
-  if (Array.isArray(data?.words)) return data.words;
-  const out = [];
-  for (const block of data?.blocks || []) {
-    for (const paragraph of block.paragraphs || []) {
-      for (const line of paragraph.lines || []) out.push(...(line.words || []));
-    }
-  }
-  return out;
+  const lines = data?.lines?.length ? data.lines : (data?.blocks || [])
+    .flatMap(block => block.paragraphs || []).flatMap(p => p.lines || []);
+  const words = lines.flatMap((line, lineId) => (line.words || []).map(word =>
+    ({ ...word, lineId, baseline: line.baseline || word.baseline })));
+  return words.length ? words : data?.words || [];
 }
 
 export function normalizeOcrWords(data, minConfidence = 55) {
@@ -39,7 +30,11 @@ export function normalizeOcrWords(data, minConfidence = 55) {
       const text = String(word?.text || '').trim();
       const confidence = Number(word?.confidence ?? word?.conf ?? 0);
       const bbox = boxOf(word);
-      return { text, confidence, bbox };
+      const baseline = word.baseline || word.line?.baseline;
+      const slope = baseline && baseline.x1 > baseline.x0 ? (baseline.y1 - baseline.y0) / (baseline.x1 - baseline.x0) : 0;
+      const angle = Number(word.angle ?? (Math.atan(slope) * 180 / Math.PI)) || 0;
+      const symbols = word.symbols?.map(symbol => ({ text: symbol.text, bbox: boxOf(symbol) }));
+      return { text, confidence, bbox, symbols, angle, baseline, lineId: word.lineId };
     })
     .filter(word => word.text && word.confidence >= minConfidence && word.bbox.x1 - word.bbox.x0 >= 2 && word.bbox.y1 - word.bbox.y0 >= 2);
 }
@@ -93,32 +88,37 @@ export function estimateWordColors(imageData, bbox) {
     }
   }
 
-  const background = dominantColor(border.length ? border : pixels);
+  // OCR boxes often touch the ink. Prefer the one-pixel exterior when available.
+  const around = [];
+  for (let x = x0; x < x1; x++) {
+    if (y0 > 0) around.push(pixelAt(imageData, x, y0 - 1));
+    if (y1 < height) around.push(pixelAt(imageData, x, y1));
+  }
+  for (let y = y0; y < y1; y++) {
+    if (x0 > 0) around.push(pixelAt(imageData, x0 - 1, y));
+    if (x1 < width) around.push(pixelAt(imageData, x1, y));
+  }
+  const samples = around.length ? around : border;
+  const transparent = samples.filter(p => p[3] < 16).length > samples.length / 2;
+  const background = dominantColor(samples);
   const ranked = pixels
     .filter(px => px[3] >= 16)
     .map(px => ({ px, d: colorDistanceSq(px, background) }))
     .sort((a, b) => b.d - a.d);
   const take = Math.max(1, Math.round(ranked.length * 0.28));
-  const foreground = dominantColor(ranked.slice(0, take).map(v => v.px));
+  const foreground = dominantColor(transparent ? pixels : ranked.slice(0, take).map(v => v.px));
   const threshold = Math.max(900, colorDistanceSq(background, foreground) * 0.18);
   const foregroundCount = ranked.filter(v => v.d >= threshold).length;
   const inkRatio = ranked.length ? foregroundCount / ranked.length : 0;
 
   return {
+    transparent,
     foreground,
     background,
     fill: rgbHex(foreground),
     backgroundFill: rgbHex(background),
     inkRatio
   };
-}
-
-function defaultMeasure(text, family, size, weight) {
-  if (typeof document === 'undefined' && typeof OffscreenCanvas === 'undefined') return text.length * size * 0.56;
-  const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(16, 16) : document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  ctx.font = `${weight} ${size}px "${family}"`;
-  return ctx.measureText(text).width;
 }
 
 export function fitTextStyle(text, bbox, { fonts = DEFAULT_FONTS, measureText = defaultMeasure, inkRatio = 0.18 } = {}) {
@@ -143,63 +143,78 @@ export function fitTextStyle(text, bbox, { fonts = DEFAULT_FONTS, measureText = 
 }
 
 export function createTextObjects(words, imageData, {
-  originalWidth = imageData.width,
-  originalHeight = imageData.height,
-  measureText,
-  fonts = DEFAULT_FONTS
+  originalWidth = imageData.width, originalHeight = imageData.height,
+  source = imageData, transform, groupLines = true, measureText, fonts = DEFAULT_FONTS
 } = {}) {
-  const sx = originalWidth / imageData.width;
-  const sy = originalHeight / imageData.height;
-
-  return words.map((word, index) => {
-    const colors = estimateWordColors(imageData, word.bbox);
-    const style = fitTextStyle(word.text, word.bbox, { fonts, measureText, inkRatio: colors.inkRatio });
+  const sx = originalWidth / source.width, sy = originalHeight / source.height;
+  const lines = groupLines ? groupWords(words) : words.map(word => [word]);
+  return lines.map((line, index) => {
+    const first = line[0], tilt = first.angle || 0;
+    const radians = tilt * Math.PI / 180;
+    const runs = line.map(word => {
+      const colors = estimateWordColors(imageData, word.bbox);
+      const style = (!measureText && fingerprintStyle(word.text, word.bbox, fonts,
+        inkFingerprint(imageData, word.bbox, colors))) ||
+        fitTextStyle(word.text, word.bbox, { fonts, measureText, inkRatio: colors.inkRatio });
+      const { letterSpacing, dx } = recoverSpacing(word, style, measureText);
+      const x = word.bbox.x0 + (style.left || 0);
+      const baseline = word.baseline;
+      const y = Number.isFinite(baseline?.y0) && Number.isFinite(baseline?.x0)
+        ? baseline.y0 + (x - baseline.x0) * Math.tan(radians)
+        : style.ascent ? word.bbox.y0 + style.ascent : word.bbox.y1 - Math.max(0.5, style.size * 0.06);
+      return {
+        text: word.text, x, y, fontFamily: style.family, fontSize: style.size * sy,
+        fontWeight: style.weight, fill: colors.fill, letterSpacing: letterSpacing * sx,
+        dx: dx?.map(d => d * sx)
+      };
+    });
+    const { x, y } = runs[0];
+    const [px, py] = transform ? transform.toSource(x, y) : [x, y];
+    // Runs are in the line's local frame. Apply a single SVG rotation so
+    // positions, spacing and the editor's angle override share one pivot.
+    for (const run of runs) {
+      const u = run.x - x, v = run.y - y;
+      run.x = (px + u * Math.cos(radians) + v * Math.sin(radians)) * sx;
+      run.y = (py - u * Math.sin(radians) + v * Math.cos(radians)) * sy;
+    }
     return {
-      id: `text-${String(index + 1).padStart(3, '0')}`,
-      cluster: -1,
-      type: 'text',
-      text: word.text,
-      x: word.bbox.x0 * sx,
-      y: (word.bbox.y1 - Math.max(0.5, style.size * 0.06)) * sy,
-      fontFamily: style.family,
-      fontSize: style.size * sy,
-      fontWeight: style.weight,
-      fill: colors.fill,
-      opacity: 1,
-      confidence: word.confidence,
-      sourceBounds: [word.bbox.x0, word.bbox.y0, word.bbox.x1, word.bbox.y1]
+      ...runs[0], id: `text-${String(index + 1).padStart(3, '0')}`, cluster: -1, type: 'text',
+      text: line.map(w => w.text).join(' '), runs: runs.length > 1 ? runs : undefined,
+      rotation: (transform?.angle || 0) + tilt, opacity: 1,
+      confidence: line.reduce((sum, w) => sum + w.confidence, 0) / line.length,
+      sourceBounds: [Math.min(...line.map(w => w.bbox.x0)), Math.min(...line.map(w => w.bbox.y0)),
+        Math.max(...line.map(w => w.bbox.x1)), Math.max(...line.map(w => w.bbox.y1))]
     };
   });
 }
 
-export function maskDetectedText(imageData, words) {
+export function maskDetectedText(imageData, words, { image = imageData, transform } = {}) {
   const { width, height, data } = imageData;
   const out = new Uint8ClampedArray(data);
-
   for (const word of words) {
-    const { foreground, background } = estimateWordColors(imageData, word.bbox);
-    const x0 = clamp(Math.floor(word.bbox.x0) - 1, 0, width - 1);
-    const y0 = clamp(Math.floor(word.bbox.y0) - 1, 0, height - 1);
-    const x1 = clamp(Math.ceil(word.bbox.x1) + 1, x0 + 1, width);
-    const y1 = clamp(Math.ceil(word.bbox.y1) + 1, y0 + 1, height);
+    const { foreground, background, transparent } = estimateWordColors(image, word.bbox);
+    const { x0, x1, y0, y1 } = word.bbox;
+    const corners = [[x0,y0], [x0,y1], [x1,y0], [x1,y1]].map(p => transform ? transform.toSource(...p) : p);
+    const left = Math.max(0, Math.floor(Math.min(...corners.map(p => p[0]))) - 1);
+    const right = Math.min(width, Math.ceil(Math.max(...corners.map(p => p[0]))) + 1);
+    const top = Math.max(0, Math.floor(Math.min(...corners.map(p => p[1]))) - 1);
+    const bottom = Math.min(height, Math.ceil(Math.max(...corners.map(p => p[1]))) + 1);
     const separation = Math.max(1200, colorDistanceSq(background, foreground));
-
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
-        const p = (y * width + x) * 4;
-        if (out[p + 3] < 16) continue;
-        const rgb = [out[p], out[p + 1], out[p + 2]];
-        const db = colorDistanceSq(rgb, background);
-        const df = colorDistanceSq(rgb, foreground);
-        if (db > separation * 0.08 && df <= db * 1.35) {
-          out[p] = Math.round(background[0]);
-          out[p + 1] = Math.round(background[1]);
-          out[p + 2] = Math.round(background[2]);
-        }
+    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+      if (transform) {
+        const [u, v] = transform.toFrame(x + 0.5, y + 0.5);
+        if (u < x0 - 1 || v < y0 - 1 || u > x1 + 1 || v > y1 + 1) continue;
+      }
+      const p = (y * width + x) * 4;
+      if (out[p + 3] < 16) continue;
+      const rgb = [out[p], out[p + 1], out[p + 2]];
+      const db = colorDistanceSq(rgb, background), df = colorDistanceSq(rgb, foreground);
+      if (transparent && df < 2400) out[p + 3] = 0;
+      else if (!transparent && db > separation * 0.08 && df <= db * 1.35) {
+        for (let c = 0; c < 3; c++) out[p + c] = Math.round(background[c]);
       }
     }
   }
-
   return { width, height, data: out };
 }
 

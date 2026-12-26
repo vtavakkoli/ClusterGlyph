@@ -1,3 +1,4 @@
+import { canMerge, editVertex, mergeShapes } from './editor.js';
 import { clusterRows, clusterCsv } from './clusters.js';
 import { serializeObjectsToSvg, objectsForBackground, pathForRings } from './serializer.js';
 import { svgToPngBlob } from './png-export.js';
@@ -42,6 +43,21 @@ let currentSVG = '';
 let currentObjects = [];
 let originalObjects = [];
 let selectedObjectId = null;
+const selection = new Set();
+const multiSelect = $('#multiSelect');
+const vertexMode = $('#vertexMode');
+
+function replaceSelection(id) {
+  selection.clear();
+  if (id) selection.add(id);
+  selectedObjectId = id;
+  vertexMode.value = 'drag';
+}
+
+function selectFirst() {
+  multiSelect.checked = false;
+  replaceSelection(visibleObjects()[0]?.id || null);
+}
 let currentPrecision = 2;
 let currentVectorSize = { width: 0, height: 0 };
 let originalSize = { width: 0, height: 0 };
@@ -112,7 +128,10 @@ function syncBackground() { backgroundColor.disabled = busy || backgroundMode.va
 function updateBackground() {
   syncBackground();
   if (currentSVG) {
-    if (!visibleObjects().some(o => o.id === selectedObjectId)) selectedObjectId = visibleObjects()[0]?.id || null;
+    const ids = new Set(visibleObjects().map(o => o.id));
+    for (const id of selection) if (!ids.has(id)) selection.delete(id);
+    selectedObjectId = [...selection].at(-1);
+    if (!selectedObjectId) selectFirst();
     renderPreview();
   }
 }
@@ -129,6 +148,8 @@ function updatePngSize() {
 
 function syncTextDetection() {
   ocrLanguage.disabled = busy || !detectText.checked;
+  $('#textOptions').hidden = !detectText.checked;
+  $('#textOptions').inert = ocrLanguage.disabled;
   $('#ocrMode').textContent = detectText.checked
     ? 'Experimental OCR · downloads recognition assets when you vectorize'
     : 'Geometry only · no text recognition downloads';
@@ -148,6 +169,7 @@ function setBusy(value) {
   copyBtn.disabled = value || !currentSVG;
   resetEditsBtn.disabled = value || !currentSVG;
   objectSelect.disabled = value || !visibleObjects().length;
+  multiSelect.disabled = objectSelect.disabled;
   editorFields.inert = value;
   paletteEl.inert = value;
   clusterPanel.inert = value;
@@ -166,6 +188,8 @@ function setPreviewMode(mode) {
 previewModes.forEach(button => button.addEventListener('click', () => setPreviewMode(button.dataset.view)));
 
 const bindings = [
+  ['mergeThreshold', 'mergeThresholdValue', v => Number(v) ? 'ΔE ' + v : 'Off'],
+  ['backgroundTolerance', 'backgroundToleranceValue', v => 'ΔE ' + v],
   ['maxDim', 'maxDimValue', v => `${v}px`],
   ['simplify', 'simplifyValue', v => Number(v).toFixed(1)],
   ['minArea', 'minAreaValue', v => `${v}px²`],
@@ -214,7 +238,7 @@ function resetOutput() {
   currentVectorSize = { width: 0, height: 0 };
   currentObjects = [];
   originalObjects = [];
-  selectedObjectId = null;
+  replaceSelection(null);
   svgPreview.innerHTML = '';
   emptyPreview.hidden = false;
   downloadBtn.disabled = true;
@@ -281,6 +305,10 @@ function options() {
     minArea: Number($('#minArea').value),
     shapeTolerance: Number($('#shapeTolerance').value),
     detectGeometry: $('#detectGeometry').checked,
+    fitBezier: $('#fitBezier').checked,
+    estimateEdges: $('#estimateEdges').checked,
+    mergeThreshold: Number($('#mergeThreshold').value),
+    backgroundTolerance: Number($('#backgroundTolerance').value),
     cleanEdges: $('#cleanEdges').checked,
     preserveBlackWhite: $('#preserveBlackWhite').checked,
     closeGaps: $('#closeGaps').checked,
@@ -331,7 +359,7 @@ function renderObjectOptions() {
   objectSelect.innerHTML = visible.length
     ? '<option value="">Select an object</option>' + visible.map((o, i) => `<option value="${escapeHtml(o.id)}">${escapeHtml(objectLabel(o, i))}</option>`).join('')
     : '<option value="">No objects</option>';
-  objectSelect.disabled = busy || !visible.length;
+  multiSelect.disabled = objectSelect.disabled = busy || !visible.length;
   if (previous && visible.some(o => o.id === previous)) objectSelect.value = previous;
 }
 
@@ -345,6 +373,19 @@ function renderEditor() {
   objectPointsEl.textContent = object.type === 'text' ? `${Number(object.fontSize || 0).toFixed(1)}px` : String(objectPointCount(object));
   objectClusterEl.textContent = object.type === 'text' ? object.fontFamily || 'OCR' : String(object.cluster + 1);
   objectFill.value = object.fill;
+  const selected = currentObjects.filter(o => selection.has(o.id));
+  $('#selectionCount').textContent = selected.length + ' selected';
+  $('#mergeObjects').disabled = !canMerge(selected);
+  $('#vertexTools').hidden = selected.length !== 1 || object.type !== 'polygon';
+  $('#angleTool').hidden = selected.length !== 1 || !['ellipse', 'text'].includes(object.type);
+  $('#objectAngle').value = Number((object.rotation || 0).toFixed(2));
+  $('#editorHelp').textContent = selected.length > 1
+    ? canMerge(selected) ? 'Merge into one compound path using the first selected shape’s color and layer.'
+      : 'Select only shapes on the same foreground or background layer to merge.'
+    : object.type !== 'polygon' ? 'Use Shift-click or Add to selection to edit several objects.'
+    : vertexMode.value === 'delete' ? 'Tap a vertex to remove it. Each ring needs at least three points.'
+    : vertexMode.value === 'insert' ? 'Tap a blue midpoint to add a vertex. Switch to Move to drag it.'
+    : 'Drag a vertex in SVG view, or choose Insert midpoint or Delete.';
 }
 
 function decoratePreview() {
@@ -352,28 +393,38 @@ function decoratePreview() {
   if (!svg) return;
   svg.classList.add('editable-svg');
   svg.querySelectorAll('[data-object-id]').forEach(el => {
-    el.classList.toggle('selected-object', el.dataset.objectId === selectedObjectId);
+    el.classList.toggle('selected-object', selection.has(el.dataset.objectId));
     el.addEventListener('click', e => {
       e.stopPropagation();
-      selectObject(el.dataset.objectId);
+      selectObject(el.dataset.objectId, e.shiftKey || multiSelect.checked);
     });
   });
   svg.addEventListener('click', () => selectObject(null));
-  if (!selectedObjectId) return;
+  if (selection.size !== 1) return;
   const object = currentObjects.find(o => o.id === selectedObjectId);
   if (!object || object.type !== 'polygon') return;
 
   const ns = 'http://www.w3.org/2000/svg';
   const handles = document.createElementNS(ns, 'g');
   handles.setAttribute('class', 'vertex-handles');
+  handles.dataset.mode = vertexMode.value;
+  handles.addEventListener('click', e => e.stopPropagation());
   (object.rings || []).forEach((ring, ringIndex) => ring.forEach(([x, y], pointIndex) => {
     const handle = document.createElementNS(ns, 'circle');
+    if (vertexMode.value === 'insert') {
+      const next = ring[(pointIndex + 1) % ring.length];
+      x = (x + next[0]) / 2;
+      y = (y + next[1]) / 2;
+    }
     handle.setAttribute('cx', x);
     handle.setAttribute('cy', y);
     handle.setAttribute('r', Math.max(currentVectorSize.width, currentVectorSize.height) / 220);
     handle.dataset.ring = ringIndex;
     handle.dataset.point = pointIndex;
-    handle.addEventListener('pointerdown', startVertexDrag);
+    if (vertexMode.value === 'drag') handle.addEventListener('pointerdown', startVertexDrag);
+    else handle.addEventListener('click', () => {
+      if (editVertex(ring, pointIndex, vertexMode.value)) renderPreview();
+    });
     handles.appendChild(handle);
   }));
   svg.appendChild(handles);
@@ -390,10 +441,15 @@ function renderPreview() {
   renderClusters();
 }
 
-function selectObject(id) {
+function selectObject(id, additive = false) {
   if (currentObjects.find(o => o.id === id)?.cluster !== spotlight) spotlight = null;
-  selectedObjectId = id;
-  if (id) objectSelect.value = id;
+  if (!id || !additive) replaceSelection(id);
+  else {
+    if (selection.has(id)) selection.delete(id);
+    else selection.add(id);
+    selectedObjectId = [...selection].at(-1) || null;
+    vertexMode.value = 'drag';
+  }
   renderPreview();
 }
 
@@ -426,7 +482,7 @@ function startVertexDrag(event) {
     if (object.rings.length === 1 && shape?.tagName.toLowerCase() === 'polygon') {
       shape.setAttribute('points', object.rings[0].map(([px, py]) => `${px},${py}`).join(' '));
     } else if (shape) {
-      const d = pathForRings(object.rings, currentPrecision, object.curveSmoothing || 0);
+      const d = pathForRings(object.rings, currentPrecision, object.curveSmoothing || 0, object.bezierTolerance);
       shape.setAttribute('d', d);
     }
   };
@@ -449,7 +505,7 @@ function renderResult(result, { textObjects = [], ocrWarning = '', useOcr = fals
   currentPrecision = result.precision;
   currentObjects = deepCopy([...result.objects, ...textObjects]);
   originalObjects = deepCopy(currentObjects);
-  selectedObjectId = visibleObjects()[0]?.id || null;
+  selectFirst();
   renderPreview();
   setPreviewMode('compare');
   paletteEl.innerHTML = result.palette.map(p => `<button type="button" class="swatch" data-cluster="${p.cluster}" aria-label="Select an object in cluster ${p.cluster + 1}, ${p.color}" title="Cluster ${p.cluster + 1}: ${p.color}" style="--swatch:${p.color}"></button>`).join('');
@@ -508,18 +564,22 @@ async function vectorize() {
     if (useOcr) {
       try {
         status.textContent = 'Running experimental text detection…';
-        const { recognizeText, createTextObjects, maskDetectedText } = await import('./ocr.js');
-        const recognized = await recognizeText(sourceCanvas, {
+        const { recognizeText, createTextObjects, maskDetectedText, recognitionFrame, fontCatalog } = await import('./ocr.js');
+        const angle = Math.max(-180, Math.min(180, Number($('#ocrAngle').value)));
+        const frame = recognitionFrame(sourceCanvas, raster, angle);
+        const recognized = await recognizeText(frame.canvas, {
           language,
           minConfidence: 55,
           onProgress: (value, stage) => setProgress(0.04 + value * 0.28, stage)
         });
-        const recoveredText = createTextObjects(recognized.words, raster, {
+        const recoveredText = createTextObjects(recognized.words, frame.image, {
+          source: raster, transform: frame.transform,
+          groupLines: $('#groupLines').checked, fonts: fontCatalog($('#fontCatalog').value),
           originalWidth: originalSize.width,
           originalHeight: originalSize.height
         });
         // Commit text and masking together so a failed OCR stage cannot duplicate letters.
-        const maskedRaster = maskDetectedText(raster, recognized.words);
+        const maskedRaster = maskDetectedText(raster, recognized.words, frame);
         textObjects = recoveredText;
         raster = maskedRaster;
         setProgress(0.32, textObjects.length ? `Recovered ${textObjects.length} text objects` : 'No confident text found');
@@ -585,23 +645,38 @@ async function copySVG() {
   }
 }
 
-objectSelect.addEventListener('change', e => selectObject(e.target.value || null));
-objectFill.addEventListener('input', e => {
-  const object = currentObjects.find(o => o.id === selectedObjectId);
-  if (!object) return;
-  object.fill = e.target.value;
+objectSelect.addEventListener('change', e => selectObject(e.target.value || null, multiSelect.checked));
+vertexMode.addEventListener('change', () => {
+  setPreviewMode('vector');
   renderPreview();
 });
+$('#objectAngle').addEventListener('change', e => {
+  const object = currentObjects.find(o => o.id === selectedObjectId);
+  if (!object) return;
+  object.rotation = Math.min(360, Math.max(-360, Number(e.target.value)));
+  renderPreview();
+});
+objectFill.addEventListener('input', e => {
+  for (const object of currentObjects) if (selection.has(object.id)) {
+    object.fill = e.target.value;
+    for (const run of object.runs || []) run.fill = object.fill;
+  }
+  renderPreview();
+});
+$('#mergeObjects').addEventListener('click', () => {
+  currentObjects = mergeShapes(currentObjects, selection);
+  multiSelect.checked = false;
+  selectObject(selection.values().next().value);
+});
 deleteObjectBtn.addEventListener('click', () => {
-  if (!selectedObjectId) return;
-  currentObjects = currentObjects.filter(o => o.id !== selectedObjectId);
-  selectedObjectId = visibleObjects()[0]?.id || null;
+  currentObjects = currentObjects.filter(o => !selection.has(o.id));
+  selectFirst();
   renderPreview();
 });
 resetEditsBtn.addEventListener('click', () => {
   spotlight = null;
   currentObjects = deepCopy(originalObjects);
-  selectedObjectId = visibleObjects()[0]?.id || null;
+  selectFirst();
   renderPreview();
 });
 paletteEl.addEventListener('click', e => {

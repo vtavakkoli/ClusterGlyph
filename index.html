@@ -103,7 +103,7 @@
         </div>
 
         <label class="control-row" for="clusters">
-          <span><b>Color clusters</b><small>Exact target count for perceptual Lab k-means</small></span>
+          <span><b>Color clusters</b><small>Initial target for perceptual Lab k-means</small></span>
           <output id="clustersValue"></output>
         </label>
         <div class="cluster-control">
@@ -136,7 +136,7 @@
         <input id="shapeTolerance" type="range" min="0.03" max="0.16" step="0.01" value="0.08" />
 
         <div class="inline-settings">
-          <label class="check"><input id="detectGeometry" type="checkbox" checked /><span>Detect circles & ellipses</span></label>
+          <label class="check"><input id="detectGeometry" type="checkbox" checked /><span>Detect circles &amp; tilted ellipses</span></label>
           <label>Precision
             <select id="precision">
               <option>0</option>
@@ -155,6 +155,21 @@
           <label class="check"><input id="closeGaps" type="checkbox" checked /><span>Close tiny gaps between colors</span></label>
         </div>
 
+        <details class="advanced">
+          <summary>Advanced tracing</summary>
+          <div class="cleanup-settings">
+            <label class="check"><input id="fitBezier" type="checkbox" /><span>Fit cubic Bézier curves</span></label>
+            <small>Replaces edge smoothing. Drag vertices to refit a curve.</small>
+            <label class="check"><input id="estimateEdges" type="checkbox" /><span>Estimate anti-aliased edges</span></label>
+            <small>Refine blended boundaries. Leave off for pixel art and fine lines.</small>
+          </div>
+          <label class="control-row" for="mergeThreshold">
+            <span><b>Hierarchical color merging</b><small>Combine similar colors after clustering</small></span>
+            <output id="mergeThresholdValue"></output>
+          </label>
+          <input id="mergeThreshold" type="range" min="0" max="40" value="0" />
+        </details>
+
         <fieldset class="background-settings" aria-describedby="backgroundHelp">
           <legend>Output background</legend>
           <label for="backgroundMode">Background
@@ -165,7 +180,9 @@
             </select>
           </label>
           <label for="backgroundColor">Background color <input id="backgroundColor" type="color" value="#18212a" disabled /></label>
-          <p id="backgroundHelp">Transparent removes the background connected to the image edges. Enclosed white details stay intact. Choose Original to keep the complete image. Applies to SVG and PNG.</p>
+          <label for="backgroundTolerance">Removal tolerance <output id="backgroundToleranceValue"></output></label>
+          <input id="backgroundTolerance" type="range" min="0" max="40" value="12" />
+          <p id="backgroundHelp">Vectorize again after changing tolerance. Transparent removes the background connected to the image edges. Enclosed white details stay intact. Choose Original to keep the complete image. Applies to SVG and PNG.</p>
         </fieldset>
 
         <fieldset class="experimental-settings" aria-describedby="ocrHelp">
@@ -179,6 +196,16 @@
               <option value="eng+deu">English + German</option>
             </select>
           </label>
+          <div id="textOptions" hidden>
+            <label class="check"><input id="groupLines" type="checkbox" checked />Group words into lines</label>
+            <label class="ocr-language">Text angle (° clockwise)
+              <input id="ocrAngle" type="number" min="-180" max="180" step="0.1" value="0" />
+            </label>
+            <label>Installed font catalog
+              <input id="fontCatalog" type="text" maxlength="1024" placeholder="Arial, Georgia, Verdana" />
+            </label>
+            <p>Enter up to 24 comma-separated family names or leave blank for the built-in list. Matching uses local fonts. SVG files reference fonts by name.</p>
+          </div>
           <p id="ocrMode" class="mode-note" role="status">Geometry only · no text recognition downloads</p>
         </fieldset>
 
@@ -261,6 +288,7 @@
             <span>Click a shape or detected text object</span>
           </div>
 
+          <label class="check multi-select"><input id="multiSelect" type="checkbox" disabled /> Add to selection · or Shift-click shapes</label>
           <div class="editor-toolbar">
             <select id="objectSelect" aria-label="Select vector object" disabled>
               <option value="">No objects yet</option>
@@ -278,8 +306,22 @@
               <div><dt>Points / size</dt><dd id="objectPoints"></dd></div>
             </dl>
             <label class="fill-control"><span>Fill color</span><input id="objectFill" type="color" value="#000000" /></label>
-            <p class="editor-help">Use the SVG view to edit the whole image. Drag polygon handles to reshape an object, or change its fill color. Experimental text recovery, when enabled, adds editable SVG text with estimated fonts.</p>
-            <button id="deleteObjectBtn" class="danger" type="button">Delete selected object</button>
+            <div class="edit-tools">
+              <output id="selectionCount" aria-live="polite"></output>
+              <label id="vertexTools">Vertices
+                <select id="vertexMode">
+                  <option value="drag">Move</option>
+                  <option value="insert">Insert midpoint</option>
+                  <option value="delete">Delete</option>
+                </select>
+              </label>
+              <label id="angleTool" hidden>Rotation (°)
+                <input id="objectAngle" type="number" min="-360" max="360" step="0.1" />
+              </label>
+              <button id="mergeObjects" class="secondary" type="button" disabled>Merge shapes</button>
+            </div>
+            <p id="editorHelp" class="editor-help"></p>
+            <button id="deleteObjectBtn" class="danger" type="button">Delete selection</button>
           </div>
         </div>
       </section>

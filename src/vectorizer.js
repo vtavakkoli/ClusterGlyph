@@ -1,3 +1,4 @@
+import { estimateEdges } from './edges.js';
 import { serializeObjectsToSvg } from './serializer.js';
 export { serializeObjectsToSvg } from './serializer.js';
 
@@ -111,6 +112,39 @@ export function clusterColors(data, k = 8, iterations = 10, preserveBlackWhite =
     return { color, alpha: s[3] / s[4] / 255, count: s[4] };
   });
   return { centroids, labels, palette };
+}
+
+// Agglomerative centroid linkage on the small k-means palette. Retain the
+// survivor's ID so the inspector and CSV can continue to use sparse IDs.
+export function mergePalette({ palette, labels }, threshold) {
+  const groups = palette.map(({ color, count, alpha }, id) => {
+    const rgb = color.slice(1).match(/../g).map(c => parseInt(c, 16));
+    return { id, rgb, count, alpha, lab: rgbToLab(...rgb), members: [id] };
+  }).filter(g => g.count);
+  const ids = palette.map((_, i) => i);
+  let merges = 0;
+  while (groups.length > 1) {
+    let pair, best = threshold ** 2;
+    for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) {
+      const a = groups[i], b = groups[j];
+      const distance = dist3(a.lab, b.lab) + (100 * (a.alpha - b.alpha)) ** 2;
+      if (distance <= best) { best = distance; pair = [i, j]; }
+    }
+    if (!pair) break;
+    const a = groups[pair[0]], [b] = groups.splice(pair[1], 1);
+    const mean = (x, y) => (x * a.count + y * b.count) / (a.count + b.count);
+    a.lab = a.lab.map((v, i) => mean(v, b.lab[i]));
+    a.rgb = a.rgb.map((v, i) => mean(v, b.rgb[i]));
+    a.alpha = mean(a.alpha, b.alpha);
+    a.count += b.count;
+    a.members.push(...b.members);
+    palette[a.id] = { color: hex(...a.rgb), alpha: a.alpha, count: a.count };
+    palette[b.id].count = 0;
+    for (const id of b.members) ids[id] = a.id;
+    merges++;
+  }
+  if (merges) for (let i = 0; i < labels.length; i++) if (labels[i] >= 0) labels[i] = ids[labels[i]];
+  return merges;
 }
 
 export function findComponents(labels, width, height, minArea) {
@@ -234,21 +268,20 @@ export function mergeSmallRegions(labels, width, height, palette, minArea) {
   return { labels: out, mergedPixels };
 }
 
-function backgroundComponents(labels, componentMap, width, height, palette) {
+function backgroundComponents(labels, componentMap, width, height, palette, tolerance) {
   const counts = new Uint32Array(palette.length);
   const border = new Set();
   for (let x = 0; x < width; x++) { border.add(x); border.add((height - 1) * width + x); }
   for (let y = 0; y < height; y++) { border.add(y * width); border.add(y * width + width - 1); }
-  let opaque = 0, best = -1;
+  let best = -1;
   for (const i of border) if (labels[i] >= 0) {
-    opaque++;
     const label = labels[i];
     counts[label]++;
     if (best < 0 || counts[label] > counts[best]) best = label;
   }
-  if (best < 0 || counts[best] < opaque * 0.2) return new Set();
+  if (best < 0 || counts[best] < border.size * 0.2) return new Set();
   const colors = palette.map(p => rgbToLab(...p.color.match(/[a-f\d]{2}/gi).map(v => parseInt(v, 16))));
-  const allowed = colors.map(color => dist3(color, colors[best]) <= 12 * 12);
+  const allowed = colors.map(color => dist3(color, colors[best]) <= tolerance ** 2);
   const seen = new Uint8Array(labels.length);
   const queue = new Int32Array(labels.length);
   let head = 0, tail = 0;
@@ -402,14 +435,36 @@ function polygonArea(points) {
 
 export function detectRoundShape(points, tolerance = 0.08) {
   if (points.length < 8) return null;
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const [x, y] of points) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
-  const rx = (maxX - minX) / 2, ry = (maxY - minY) / 2;
-  if (rx < 2 || ry < 2) return null;
-  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  // Integrate over the polygon interior. Counting raster boundary points
+  // directly biases principal axes toward steep stair-steps.
+  const [ox, oy] = points[0];
+  let area2 = 0, mx = 0, my = 0, xx = 0, yy = 0, xy = 0;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i], q = points[(i + 1) % points.length];
+    const x = p[0] - ox, y = p[1] - oy, u = q[0] - ox, v = q[1] - oy;
+    const cross = x * v - y * u;
+    area2 += cross;
+    mx += (x + u) * cross;
+    my += (y + v) * cross;
+    xx += (x * x + x * u + u * u) * cross;
+    yy += (y * y + y * v + v * v) * cross;
+    xy += (2 * x * y + x * v + u * y + 2 * u * v) * cross;
+  }
+  if (Math.abs(area2) < 1e-8) return null;
+  mx /= 3 * area2; my /= 3 * area2;
+  const cx = mx + ox, cy = my + oy;
+  xx = xx / (6 * area2) - mx * mx;
+  yy = yy / (6 * area2) - my * my;
+  xy = xy / (12 * area2) - mx * my;
+  const delta = Math.hypot(xx - yy, 2 * xy);
+  let rx = Math.sqrt(2 * (xx + yy + delta)), ry = Math.sqrt(2 * (xx + yy - delta));
+  if (!(ry >= 2)) return null;
+  let angle = Math.atan2(2 * xy, xx - yy) / 2;
+  if (Math.abs(angle) > Math.PI / 2 - 1e-6) { [rx, ry] = [ry, rx]; angle = 0; }
+  const cos = Math.cos(angle), sin = Math.sin(angle);
   let err = 0, maxError = 0;
   for (const [x, y] of points) {
-    const nr = Math.sqrt(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2);
+    const nr = Math.hypot(((x - cx) * cos + (y - cy) * sin) / rx, ((y - cy) * cos - (x - cx) * sin) / ry);
     err += Math.abs(nr - 1);
     maxError = Math.max(maxError, Math.abs(nr - 1));
   }
@@ -419,7 +474,7 @@ export function detectRoundShape(points, tolerance = 0.08) {
   const aspectDelta = Math.abs(rx - ry) / Math.max(rx, ry);
   return aspectDelta <= tolerance * 1.15
     ? { type: 'circle', cx, cy, r: (rx + ry) / 2, error: err }
-    : { type: 'ellipse', cx, cy, rx, ry, error: err };
+    : { type: 'ellipse', cx, cy, rx, ry, rotation: angle * 180 / Math.PI, error: err };
 }
 
 export function vectorizeImage(imageData, options = {}, progress = () => {}) {
@@ -435,7 +490,9 @@ export function vectorizeImage(imageData, options = {}, progress = () => {}) {
   const sx = originalWidth / width, sy = originalHeight / height;
 
   progress(0.05, `Clustering into ${clusters} colors`);
-  const clustered = clusterColors(data, clusters, options.clusterIterations ?? 9, options.preserveBlackWhite !== false);
+  const edges = options.estimateEdges ? estimateEdges(imageData) : null;
+  const clustered = clusterColors(edges?.pixels || data, clusters, options.clusterIterations ?? 9, options.preserveBlackWhite !== false);
+  const colorMerges = options.mergeThreshold > 0 ? mergePalette(clustered, options.mergeThreshold) : 0;
   progress(0.3, 'Cleaning color regions');
   const cleaned = options.cleanEdges === false ? clustered.labels : cleanColorLabels(clustered.labels, width, height, clustered.palette);
   const merged = mergeSmallRegions(cleaned, width, height, clustered.palette, minArea);
@@ -444,7 +501,7 @@ export function vectorizeImage(imageData, options = {}, progress = () => {}) {
   for (const label of clustered.labels) if (label >= 0) clustered.palette[label].count++;
   progress(0.35, 'Finding connected objects');
   const { components, componentMap } = findComponents(clustered.labels, width, height, 1);
-  const backgroundIds = backgroundComponents(clustered.labels, componentMap, width, height, clustered.palette);
+  const backgroundIds = backgroundComponents(clustered.labels, componentMap, width, height, clustered.palette, options.backgroundTolerance ?? 12);
 
   const objects = [];
   let pointsBefore = 0, pointsAfter = 0, circles = 0, ellipses = 0, compoundObjects = 0;
@@ -467,22 +524,27 @@ export function vectorizeImage(imageData, options = {}, progress = () => {}) {
       rawPoints: rawLoops.reduce((sum, loop) => sum + loop.length, 0),
       isBackground: backgroundIds.has(component.id),
       seamWidth: options.closeGaps === false ? 0 : 0.7 * Math.max(sx, sy),
+      bezierTolerance: options.fitBezier ? Math.max(0.35, epsilon / 2) * Math.max(sx, sy) : 0,
       curveSmoothing: options.smoothContours === false ? 0 : 0.7 * Math.max(sx, sy),
       sourceBounds: [component.minX, component.minY, component.maxX, component.maxY]
     };
 
+    const loops = rawLoops.map(loop => loop.map(point => {
+      const [x, y] = edges ? edges.vertex(point) : point;
+      return [x * sx, y * sy];
+    }));
     let round = null;
-    if (detectGeometry && rawLoops.length === 1) round = detectRoundShape(rawLoops[0], shapeTolerance);
+    if (detectGeometry && rawLoops.length === 1) round = detectRoundShape(loops[0], shapeTolerance);
     if (round?.type === 'circle') {
       circles++;
       pointsAfter += 1;
-      objects.push({ ...base, type: 'circle', cx: round.cx * sx, cy: round.cy * sy, r: round.r * (sx + sy) / 2 });
+      objects.push({ ...base, type: 'circle', cx: round.cx, cy: round.cy, r: round.r });
     } else if (round?.type === 'ellipse') {
       ellipses++;
       pointsAfter += 1;
-      objects.push({ ...base, type: 'ellipse', cx: round.cx * sx, cy: round.cy * sy, rx: round.rx * sx, ry: round.ry * sy });
+      objects.push({ ...base, type: 'ellipse', cx: round.cx, cy: round.cy, rx: round.rx, ry: round.ry, rotation: round.rotation });
     } else {
-      const rings = rawLoops.map(loop => simplifyClosedPolygon(loop, epsilon).map(([x, y]) => [x * sx, y * sy]));
+      const rings = loops.map(loop => simplifyClosedPolygon(loop, epsilon * Math.min(sx, sy)));
       if (rings.length > 1) compoundObjects++;
       pointsAfter += rings.reduce((s, l) => s + l.length, 0);
       objects.push({ ...base, type: 'polygon', rings });
@@ -501,6 +563,8 @@ export function vectorizeImage(imageData, options = {}, progress = () => {}) {
     objects,
     palette: clustered.palette.map((p, cluster) => ({ ...p, cluster })).filter(p => p.count > 0),
     stats: {
+      colorMerges,
+      adjustedPixels: edges?.adjusted || 0,
       requestedClusters: clusters,
       clusters: clustered.palette.filter(p => p.count > 0).length,
       components: components.length,
